@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageTk
 import config
 import settings as _settings_mod
 from media import get_media_info, MediaInfo
-from uploader import upload_image
+from uploader import log_path, upload_image
 
 FONT = "LINE Seed JP"
 
@@ -287,6 +287,7 @@ class NowPlayingApp:
         self._lbl_status = ctk.CTkLabel(
             self._root, textvariable=self._status_var,
             font=ctk.CTkFont(FONT, 10), text_color=GREEN,
+            wraplength=400, justify="center",
         )
         self._lbl_status.pack(pady=(4, 6))
 
@@ -311,7 +312,10 @@ class NowPlayingApp:
             def do_upload() -> None:
                 try:
                     data = _resize_for_upload(artwork)
-                    url = upload_image(data, service)
+                    url = upload_image(
+                        data, service,
+                        notify=lambda m: self._root.after(0, lambda: self._set_status(m, YELLOW)),
+                    )
                 except Exception as exc:
                     msg = str(exc)
                     self._root.after(0, lambda: self._on_upload_done(None, msg))
@@ -326,14 +330,15 @@ class NowPlayingApp:
         if error:
             # 自動リトライ後も失敗 → 明示し、投稿するかユーザーに選ばせる
             self._set_status(f"画像アップロード失敗: {error}", PINK)
-            self._prompt_upload_failed()
+            self._prompt_upload_failed(error)
             return
         self._uploaded_url = url
         self._root.after(1000, self._launch_browser)
 
-    def _prompt_upload_failed(self) -> None:
+    def _prompt_upload_failed(self, reason: str) -> None:
         UploadFailedDialog(
             self._root,
+            reason=reason,
             on_retry=self._open_browser,        # 再アップロード（_uploaded_url は None のまま）
             on_post_without=self._launch_browser,  # 画像なしでテキスト投稿
         )
@@ -408,11 +413,7 @@ class NowPlayingApp:
             self._info = info
             self._uploaded_url = None
             self._render(info, photo)
-            # テキスト量に応じてウィンドウ高さを自動調整
-            self._root.update_idletasks()
-            needed_h = self._root.winfo_reqheight()
-            if needed_h > self._root.winfo_height():
-                self._root.geometry(f"{self._root.winfo_width()}x{needed_h}")
+            self._fit_height()
         if self._auto_var.get():
             self._after_id = self._root.after(self._REFRESH_MS, self._do_refresh)
 
@@ -467,15 +468,28 @@ class NowPlayingApp:
                 self._settings["tweet_template_no_artist"],
             )
 
+    _STATUS_MAX_LEN = 80
+
     def _set_status(self, msg: str, color: str = GREEN) -> None:
+        # 長いエラー（応答本文など）でレイアウトが崩れないよう切り詰める
+        if len(msg) > self._STATUS_MAX_LEN:
+            msg = msg[: self._STATUS_MAX_LEN - 1] + "…"
         self._status_var.set(msg)
         self._lbl_status.configure(text_color=color)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        """テキスト量に応じてウィンドウ高さを自動調整（伸ばすのみ）"""
+        self._root.update_idletasks()
+        needed_h = self._root.winfo_reqheight()
+        if needed_h > self._root.winfo_height():
+            self._root.geometry(f"{self._root.winfo_width()}x{needed_h}")
 
 
 class UploadFailedDialog(ctk.CTkToplevel):
     """画像アップロード失敗時、投稿方法をユーザーに選ばせるモーダル。"""
 
-    def __init__(self, parent, on_retry, on_post_without) -> None:
+    def __init__(self, parent, reason, on_retry, on_post_without) -> None:
         super().__init__(parent)
         self.title("画像アップロード失敗")
         self.configure(fg_color=BG)
@@ -493,6 +507,13 @@ class UploadFailedDialog(ctk.CTkToplevel):
             justify="left", anchor="w",
             font=ctk.CTkFont(FONT, 12), text_color=TEXT,
         ).pack(fill="x")
+
+        ctk.CTkLabel(
+            outer,
+            text=f"理由: {reason}\n詳細: {log_path()}",
+            justify="left", anchor="w", wraplength=320,
+            font=ctk.CTkFont(FONT, 10), text_color=MUTED,
+        ).pack(fill="x", pady=(8, 0))
 
         btn_row = ctk.CTkFrame(outer, fg_color="transparent")
         btn_row.pack(fill="x", pady=(16, 0))
